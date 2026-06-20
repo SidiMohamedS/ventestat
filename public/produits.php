@@ -45,11 +45,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 }
 
 // ============================================
-// RÉCUPÉRATION DE LA LISTE (GET)
+// RÉCUPÉRATION DE LA LISTE AVEC PAGINATION (GET)
 // ============================================
 $recherche  = trim($_GET['recherche']  ?? '');
 $filtreCat  = trim($_GET['categorie']  ?? '');
+$page       = max(1, (int)($_GET['page'] ?? 1));  // page minimum = 1
+$parPage    = 10;  // nombre de produits par page
 
+// Construction de la requête de base
 $sql = "SELECT * FROM produits WHERE 1=1";
 $params = [];
 
@@ -61,10 +64,47 @@ if ($filtreCat !== '') {
     $sql .= " AND categorie = :cat";
     $params['cat'] = $filtreCat;
 }
-$sql .= " ORDER BY categorie, libelle";
+
+// Compter le nombre TOTAL de produits (pour la pagination)
+$sqlCount = "SELECT COUNT(*) as total FROM produits WHERE 1=1";
+$paramsCount = [];
+if ($recherche !== '') {
+    $sqlCount .= " AND libelle LIKE :recherche";
+    $paramsCount['recherche'] = "%$recherche%";
+}
+if ($filtreCat !== '') {
+    $sqlCount .= " AND categorie = :cat";
+    $paramsCount['cat'] = $filtreCat;
+}
+
+$stmtCount = $pdo->prepare($sqlCount);
+$stmtCount->execute($paramsCount);
+$total = (int)$stmtCount->fetch()['total'];
+
+// Calcul du nombre de pages
+$nbPages = max(1, (int)ceil($total / $parPage));
+
+// Sécurité : si la page demandée dépasse le nombre de pages, on prend la dernière
+if ($page > $nbPages) {
+    $page = $nbPages;
+}
+
+// Calcul de l'offset
+$offset = ($page - 1) * $parPage;
+
+// Ajout de ORDER BY, LIMIT et OFFSET
+$sql .= " ORDER BY categorie, libelle LIMIT :limit OFFSET :offset";
 
 $stmt = $pdo->prepare($sql);
-$stmt->execute($params);
+
+// Bind des paramètres (attention : limit et offset doivent être des entiers)
+foreach ($params as $key => $value) {
+    $stmt->bindValue($key, $value);
+}
+$stmt->bindValue('limit', $parPage, PDO::PARAM_INT);
+$stmt->bindValue('offset', $offset, PDO::PARAM_INT);
+$stmt->execute();
+
 $produits = $stmt->fetchAll();
 
 // Récupération des catégories distinctes pour le filtre
@@ -96,7 +136,10 @@ require_once __DIR__ . '/../includes/header.php';
          ========================================= -->
     <div class="card mb-4">
         <div class="card-body">
-            <form method="GET" class="row g-2 align-items-end">
+              <form method="GET" class="row g-2 align-items-end">
+                <!-- On remet page=1 à chaque recherche -->
+                <input type="hidden" name="page" value="1">
+
                 <div class="col-md-5">
                     <label class="form-label">Recherche</label>
                     <input type="text" name="recherche" class="form-control"
@@ -189,7 +232,73 @@ require_once __DIR__ . '/../includes/header.php';
                             <?php endif; ?>
                         </tbody>
                     </table>
-                </div>
+                                    </div>
+
+                <!-- =========================================
+                     PAGINATION
+                     ========================================= -->
+                <?php if ($nbPages > 1): ?>
+                    <div class="card-footer bg-white">
+                        <nav aria-label="Pagination des produits">
+                            <ul class="pagination justify-content-center mb-0">
+                                <!-- Page précédente -->
+                                <li class="page-item <?= $page <= 1 ? 'disabled' : '' ?>">
+                                    <a class="page-link" href="?<?= http_build_query(array_merge($_GET, ['page' => $page - 1])) ?>">
+                                        <i class="bi bi-chevron-left"></i> Précédent
+                                    </a>
+                                </li>
+
+                                <!-- Numéros de pages -->
+                                <?php
+                                // Afficher au max 5 pages autour de la page courante
+                                $start = max(1, $page - 2);
+                                $end   = min($nbPages, $page + 2);
+
+                                if ($start > 1): ?>
+                                    <li class="page-item">
+                                        <a class="page-link" href="?<?= http_build_query(array_merge($_GET, ['page' => 1])) ?>">1</a>
+                                    </li>
+                                    <?php if ($start > 2): ?>
+                                        <li class="page-item disabled"><span class="page-link">…</span></li>
+                                    <?php endif; ?>
+                                <?php endif; ?>
+
+                                <?php for ($i = $start; $i <= $end; $i++): ?>
+                                    <li class="page-item <?= $i == $page ? 'active' : '' ?>">
+                                        <a class="page-link" href="?<?= http_build_query(array_merge($_GET, ['page' => $i])) ?>">
+                                            <?= $i ?>
+                                        </a>
+                                    </li>
+                                <?php endfor; ?>
+
+                                <?php if ($end < $nbPages): ?>
+                                    <?php if ($end < $nbPages - 1): ?>
+                                        <li class="page-item disabled"><span class="page-link">…</span></li>
+                                    <?php endif; ?>
+                                    <li class="page-item">
+                                        <a class="page-link" href="?<?= http_build_query(array_merge($_GET, ['page' => $nbPages])) ?>">
+                                            <?= $nbPages ?>
+                                        </a>
+                                    </li>
+                                <?php endif; ?>
+
+                                <!-- Page suivante -->
+                                <li class="page-item <?= $page >= $nbPages ? 'disabled' : '' ?>">
+                                    <a class="page-link" href="?<?= http_build_query(array_merge($_GET, ['page' => $page + 1])) ?>">
+                                        Suivant <i class="bi bi-chevron-right"></i>
+                                    </a>
+                                </li>
+                            </ul>
+                        </nav>
+
+                        <!-- Info : affichage "Page X sur Y (Z produits)" -->
+                        <div class="text-center text-muted small mt-2">
+                            Page <?= $page ?> sur <?= $nbPages ?>
+                            — <?= $total ?> produit<?= $total > 1 ? 's' : '' ?> au total
+                            — Affichage de <?= $offset + 1 ?> à <?= min($offset + $parPage, $total) ?>
+                        </div>
+                    </div>
+                <?php endif; ?>
             </div>
         </div>
 
